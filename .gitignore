@@ -5,7 +5,12 @@ mobile_app/.env.*.local
 
 # PlatformIO & build artifacts
 .pio/
+.cache/
 compile_commands.json
+
+# Python cache
+__pycache__/
+*.pyc
 
 # Node / Vite / Capacitor generated files
 .tools/

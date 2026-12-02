@@ -181,10 +181,6 @@ export class LocalYoloEdgeDetector implements EdgeDetector {
   // 預先分配之正規化張量緩衝區，避免每秒 ~16 幀頻繁建立引發 GC 停頓
   private preallocatedFloat32: Float32Array | null = null;
 
-  public getLastInferenceMs(): number {
-    return this.lastInferenceMs;
-  }
-
   private readonly MODEL_PATH = '/models/yolov8n.onnx';
   private readonly INPUT_SIZE = 640;
   private readonly CONFIDENCE_THRESHOLD = 0.45;

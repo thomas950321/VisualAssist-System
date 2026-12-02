@@ -4,7 +4,7 @@
 
 **結合胸前反射急煞、手機邊緣動態視覺與雲端多模態認知之三層協同輔助架構**
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./INTEGRATION_GUIDE.md)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./docs/INTEGRATION_GUIDE.md)
 [![Platform: ESP32--S3](https://img.shields.io/badge/Platform-ESP32--S3-red.svg)](https://www.espressif.com/)
 [![Framework: React 19 + PWA](https://img.shields.io/badge/Mobile-React_19_+_PWA-61dafb.svg)](https://react.dev/)
 [![Inference: ONNX Runtime](https://img.shields.io/badge/Inference-ONNX_Runtime_Web-blueviolet.svg)](https://onnxruntime.ai/)
@@ -81,14 +81,15 @@ VisualAssist_System/
 │   └── export_onnx.bat        # ONNX 模型量化與匯出工具
 ├── platformio.ini             # PlatformIO 硬體編譯組態
 ├── start.bat                  # 一鍵自動化啟動進入點
-└── INTEGRATION_GUIDE.md       # 硬體清單、電路接線與進階設定手冊
+└── docs/                      # 硬體整合、採購與模型選型文件
+    └── INTEGRATION_GUIDE.md   # 硬體清單、電路接線與進階設定手冊
 ```
 
 ---
 
 ## 硬體規格與接線安全規範
 
-下表為核心硬體與對應接線限制，詳細採購型號請見 [INTEGRATION_GUIDE.md](./INTEGRATION_GUIDE.md)：
+下表為核心硬體與對應接線限制，詳細採購型號請見 [docs/INTEGRATION_GUIDE.md](./docs/INTEGRATION_GUIDE.md)：
 
 | 硬體組件 | 建議型號與規格 | 介面 / GPIO | 安全防護要求 |
 |---|---|---|---|
@@ -165,13 +166,13 @@ pnpm exec cap open android
 
 ## 相關文件樞紐
 
-- 系統整合與硬體接線手冊：[INTEGRATION_GUIDE.md](./INTEGRATION_GUIDE.md)
-- YOLO 模型選型與邊緣推論評估：[YOLO_SELECTION_AND_EDGE_INFERENCE.md](./YOLO_SELECTION_AND_EDGE_INFERENCE.md)
-- 採購規格與命名稱謂整理：[PROCUREMENT_LINKS_AND_PROJECT_NAMING.md](./PROCUREMENT_LINKS_AND_PROJECT_NAMING.md)
+- 系統整合與硬體接線手冊：[docs/INTEGRATION_GUIDE.md](./docs/INTEGRATION_GUIDE.md)
+- YOLO 模型選型與邊緣推論評估：[docs/YOLO_SELECTION_AND_EDGE_INFERENCE.md](./docs/YOLO_SELECTION_AND_EDGE_INFERENCE.md)
+- 採購規格與命名稱謂整理：[docs/PROCUREMENT_LINKS_AND_PROJECT_NAMING.md](./docs/PROCUREMENT_LINKS_AND_PROJECT_NAMING.md)
 - 本機 YOLO 測試與 ONNX 匯出工具：[yolo_test/README.md](./yolo_test/README.md)
 
 ---
 
 ## 授權條款
 
-本專案採 [MIT 授權條款](./INTEGRATION_GUIDE.md)。各項第三方依賴與開源參考項目之聲明請詳閱 `INTEGRATION_GUIDE.md`。
+本專案採 [MIT 授權條款](./docs/INTEGRATION_GUIDE.md)。各項第三方依賴與開源參考項目之聲明請詳閱 `docs/INTEGRATION_GUIDE.md`。

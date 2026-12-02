@@ -1,12 +1,3 @@
-export type CameraConfig = {
-  baseUrl: string;
-};
-
-export type GeminiDescription = {
-  text: string;
-  generatedAt: number;
-};
-
 export type ChestTelemetry = {
   ultrasonicCm: number;
   emergencyBrake: boolean;

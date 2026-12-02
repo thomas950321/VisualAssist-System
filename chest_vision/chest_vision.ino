@@ -935,6 +935,19 @@ static void updateLayer0EmergencyBrake() {
   }
 }
 
+static void finishAudioRecording() {
+  isRecording = false;
+  digitalWrite(BRAKE_ALARM_PIN, LOW);
+  if (micReady) i2s_stop(I2S_NUM_0);
+  if (!audioBufferMutex || xSemaphoreTake(audioBufferMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+    processAndBoostAudio(audioRecordBuffer, audioRecordedBytes);
+    if (audioBufferMutex) xSemaphoreGive(audioBufferMutex);
+  }
+  playTone(1500, 80);
+  audioCounter++;
+  triggerCounter++;
+}
+
 void setup() {
   WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);
   Serial.begin(115200);
@@ -1088,16 +1101,7 @@ void loop() {
             }
           } else {
             // Max 6s buffer reached
-            isRecording = false;
-            digitalWrite(BRAKE_ALARM_PIN, LOW);
-            i2s_stop(I2S_NUM_0);
-            if (!audioBufferMutex || xSemaphoreTake(audioBufferMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-              processAndBoostAudio(audioRecordBuffer, audioRecordedBytes);
-              if (audioBufferMutex) xSemaphoreGive(audioBufferMutex);
-            }
-            playTone(1500, 80);
-            audioCounter++;
-            triggerCounter++;
+            finishAudioRecording();
             Serial.printf("[AUDIO] Max 6s reached (%lu bytes). Auto-triggered photo.\n",
                           static_cast<unsigned long>(audioRecordedBytes));
           }
@@ -1106,16 +1110,7 @@ void loop() {
         // Safety lockout: hold > 7s prevents infinite loops if floating
         if (holdTime > 7000) {
           if (isRecording) {
-            isRecording = false;
-            digitalWrite(BRAKE_ALARM_PIN, LOW);
-            if (micReady) i2s_stop(I2S_NUM_0);
-            if (!audioBufferMutex || xSemaphoreTake(audioBufferMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-              processAndBoostAudio(audioRecordBuffer, audioRecordedBytes);
-              if (audioBufferMutex) xSemaphoreGive(audioBufferMutex);
-            }
-            playTone(1500, 80);
-            audioCounter++;
-            triggerCounter++;
+            finishAudioRecording();
           }
           buttonHeld = false;
           buttonLockout = true;
@@ -1128,16 +1123,7 @@ void loop() {
     if (buttonHeld) {
       const uint32_t pressDuration = now - buttonPressStartMs;
       if (isRecording) {
-        isRecording = false;
-        digitalWrite(BRAKE_ALARM_PIN, LOW);
-        if (micReady) i2s_stop(I2S_NUM_0);
-        if (!audioBufferMutex || xSemaphoreTake(audioBufferMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-          processAndBoostAudio(audioRecordBuffer, audioRecordedBytes);
-          if (audioBufferMutex) xSemaphoreGive(audioBufferMutex);
-        }
-        playTone(1500, 80);
-        audioCounter++;
-        triggerCounter++;
+        finishAudioRecording();
         Serial.printf("[AUDIO] Recorded %lu bytes. Photo question triggered.\n",
                       static_cast<unsigned long>(audioRecordedBytes));
       } else if (pressDuration > 50 && (now - lastButtonChangeMs > 700)) {

@@ -191,11 +191,3 @@ export async function askGeminiWithImageAndAudio(
 
   throw new Error(`Gemini 回應失敗：${lastError?.message || '所有模型皆無回應'}`);
 }
-
-/**
- * 向下相容原有函式呼叫 (僅回傳回答文字)
- */
-export async function describeImageWithGemini(imageBlob: Blob): Promise<string> {
-  const result = await askGeminiWithImageAndAudio(imageBlob);
-  return result.answer;
-}

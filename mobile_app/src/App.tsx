@@ -59,21 +59,6 @@ function App() {
     }
     return saved || DEFAULT_CAMERA_URL;
   });
-
-  // 監聽並自動更新 URL Query 注入的相機網址
-  useEffect(() => {
-    try {
-      const searchParams = new URLSearchParams(window.location.search);
-      const queryCamera = searchParams.get('camera');
-      if (queryCamera) {
-        const normalized = queryCamera.startsWith('http://') || queryCamera.startsWith('https://')
-          ? queryCamera.trim().replace(/\/$/, '')
-          : `http://${queryCamera.trim().replace(/\/$/, '')}`;
-        setCameraUrl(normalized);
-        localStorage.setItem(CAMERA_URL_STORAGE_KEY, normalized);
-      }
-    } catch {}
-  }, []);
   
   // Layer 0: Chest Hardware Emergency Brake Telemetry
   const [chestTelemetry, setChestTelemetry] = useState<ChestTelemetry>(DEFAULT_CHEST_TELEMETRY);
@@ -664,10 +649,26 @@ function App() {
     // 估計播放時間：中文每秒約 4-5 字，加上 2 秒緩衝
     const estimatedPlayMs = Math.max(3000, text.length * 250 + 2000);
     playbackCooldownUntilRef.current = Date.now() + estimatedPlayMs;
-    void speakResponse(text, cameraUrl, useChest, (msg) => {
-      onStatus?.(msg);
-    });
+    void speakResponse(text, cameraUrl, useChest, onStatus);
   }
+
+  const announceStreamView = () => {
+    const cm = Math.round(chestTelemetry.ultrasonicCm);
+    const detStr = detections.length > 0
+      ? `，偵測到${detections.map((d) => d.chineseLabel).join('、')}`
+      : '，前方無重大障礙';
+    announceFeedback(`前方畫面視野，超音波測距約 ${cm} 公分${detStr}`, 500);
+  };
+
+  const announceDistanceBar = () => {
+    if (!chestTelemetry.sonarHealthy) {
+      announceFeedback('超聲波感測器已離線，目前由手機視覺模型提供降級避障防護', 450, [100, 50, 100]);
+      return;
+    }
+    const cm = Math.round(chestTelemetry.ultrasonicCm);
+    const stateStr = chestTelemetry.emergencyBrake ? '急煞危險，距離過近' : '前方安全';
+    announceFeedback(`前方障礙物距離約 ${cm} 公分，${stateStr}`, chestTelemetry.emergencyBrake ? 300 : 700, [60]);
+  };
 
   return (
     <main className="app-shell accessible-shell">
@@ -890,21 +891,11 @@ function App() {
           tabIndex={0}
           role="img"
           aria-label={`胸前即時畫面，前方距離約 ${Math.round(chestTelemetry.ultrasonicCm)} 公分`}
-          onClick={() => {
-            const cm = Math.round(chestTelemetry.ultrasonicCm);
-            const detStr = detections.length > 0
-              ? `，偵測到${detections.map((d) => d.chineseLabel).join('、')}`
-              : '，前方無重大障礙';
-            announceFeedback(`前方畫面視野，超音波測距約 ${cm} 公分${detStr}`, 500);
-          }}
+          onClick={announceStreamView}
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
-              const cm = Math.round(chestTelemetry.ultrasonicCm);
-              const detStr = detections.length > 0
-                ? `，偵測到${detections.map((d) => d.chineseLabel).join('、')}`
-                : '，前方無重大障礙';
-              announceFeedback(`前方畫面視野，超音波測距約 ${cm} 公分${detStr}`, 500);
+              announceStreamView();
             }
           }}
         >
@@ -978,25 +969,11 @@ function App() {
         role="region"
         aria-live="polite"
         tabIndex={0}
-        onClick={() => {
-          if (!chestTelemetry.sonarHealthy) {
-            announceFeedback('超聲波感測器已離線，目前由手機視覺模型提供降級避障防護', 450, [100, 50, 100]);
-            return;
-          }
-          const cm = Math.round(chestTelemetry.ultrasonicCm);
-          const stateStr = chestTelemetry.emergencyBrake ? '急煞危險，距離過近' : '前方安全';
-          announceFeedback(`前方障礙物距離約 ${cm} 公分，${stateStr}`, chestTelemetry.emergencyBrake ? 300 : 700, [60]);
-        }}
+        onClick={announceDistanceBar}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            if (!chestTelemetry.sonarHealthy) {
-              announceFeedback('超聲波感測器已離線，目前由手機視覺模型提供降級避障防護', 450, [100, 50, 100]);
-              return;
-            }
-            const cm = Math.round(chestTelemetry.ultrasonicCm);
-            const stateStr = chestTelemetry.emergencyBrake ? '急煞危險，距離過近' : '前方安全';
-            announceFeedback(`前方障礙物距離約 ${cm} 公分，${stateStr}`, chestTelemetry.emergencyBrake ? 300 : 700, [60]);
+            announceDistanceBar();
           }
         }}
       >
