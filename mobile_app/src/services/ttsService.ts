@@ -172,24 +172,35 @@ function audioBufferToWav(buffer: AudioBuffer, targetSampleRate = 16000): Blob {
  */
 export async function synthesizeTextToWav(text: string): Promise<Blob> {
   const cleanText = text.replace(/[*#`_~]/g, '').trim();
-  // 透過 Vite Proxy (/api/tts) 轉發，解決前端瀏覽器直接 fetch Google TTS 的 CORS 跨來源限制
-  const url = `/api/tts?ie=UTF-8&tl=zh-TW&client=tw-ob&q=${encodeURIComponent(cleanText)}`;
-  
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`TTS 語音生成失敗: HTTP ${response.status}`);
-  }
-  const mp3ArrayBuffer = await response.arrayBuffer();
+  const proxyBase = (import.meta.env.VITE_TTS_PROXY_URL as string | undefined)?.trim().replace(/\/$/, '') || '/api/tts';
+  const url = `${proxyBase}?ie=UTF-8&tl=zh-TW&client=tw-ob&q=${encodeURIComponent(cleanText)}`;
 
-  const AudioContextClass = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-  const audioCtx = new AudioContextClass();
-  
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 8000);
+  let mp3ArrayBuffer: ArrayBuffer;
+
   try {
-    const audioBuffer = await audioCtx.decodeAudioData(mp3ArrayBuffer);
-    return audioBufferToWav(audioBuffer, 16000);
-  } finally {
-    void audioCtx.close();
+    const response = await fetch(url, { signal: controller.signal });
+    clearTimeout(timeoutId);
+    if (!response.ok) {
+      throw new Error(`TTS 語音生成失敗: HTTP ${response.status}`);
+    }
+    const contentType = response.headers.get('content-type') || '';
+    if (contentType.includes('text/html')) {
+      throw new Error('TTS 代理端點未設定（正式版靜態伺服器無 /api/tts 代理），降級為手機本機語音');
+    }
+    mp3ArrayBuffer = await response.arrayBuffer();
+  } catch (err) {
+    clearTimeout(timeoutId);
+    throw err;
   }
+
+  const audioCtx = getSharedAudioContext();
+  if (!audioCtx) {
+    throw new Error('瀏覽器不支援 Web Audio API 解碼');
+  }
+  const audioBuffer = await audioCtx.decodeAudioData(mp3ArrayBuffer);
+  return audioBufferToWav(audioBuffer, 16000);
 }
 
 /**

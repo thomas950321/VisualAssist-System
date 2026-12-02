@@ -116,6 +116,62 @@ def draw_results(img, boxes, model_names, show_zone: bool = True):
     return result_img
 
 
+def run_video(model, video_path: Path, out_dir: Path, conf: float, show: bool, min_hits: int):
+    """對影片串流進行逐幀偵測，套用簡易 2 幀時序濾波並輸出標註影片"""
+    import cv2
+
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        print(f"[ERROR] 無法開啟影片：{video_path}")
+        return
+
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    out_path = out_dir / f"{video_path.stem}_out.mp4"
+    writer = cv2.VideoWriter(str(out_path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+
+    prev_labels: set[str] = set()
+    frame_count, total_time = 0, 0.0
+
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            break
+        frame_count += 1
+
+        t0 = time.perf_counter()
+        results = model(frame, conf=conf, verbose=False)
+        total_time += (time.perf_counter() - t0) * 1000
+
+        raw_boxes = results[0].boxes
+        curr_labels = {model.names[int(b.cls[0])] for b in raw_boxes} if raw_boxes is not None else set()
+        # 輕量級時序濾波：類別需連續出現 >= min_hits 幀才繪製
+        filtered = (
+            [b for b in raw_boxes if model.names[int(b.cls[0])] in prev_labels]
+            if (raw_boxes is not None and min_hits > 1)
+            else (raw_boxes if raw_boxes is not None else [])
+        )
+        prev_labels = curr_labels
+
+        annotated = draw_results(frame, filtered, model.names)
+        writer.write(annotated)
+
+        if show:
+            cv2.imshow(video_path.name, annotated)
+            if cv2.waitKey(1) & 0xFF == ord("q"):
+                break
+
+    cap.release()
+    writer.release()
+    if show:
+        cv2.destroyAllWindows()
+
+    avg = total_time / frame_count if frame_count else 0
+    print(f"\n[完成] 共處理 {frame_count} 幀  |  平均推論 {avg:.1f} ms ({1000/avg:.1f} FPS)" if avg else "\n[完成] 無影格")
+    print(f"[輸出] 標註影片已存至 {out_path.resolve()}")
+
+
 def run(args):
     try:
         from ultralytics import YOLO
@@ -128,6 +184,13 @@ def run(args):
     model = YOLO(f"{args.model}.pt")
     print(f"[INFO] 模型載入完成：{args.model}  (classes={len(model.names)})")
 
+    out_dir = Path("output")
+    out_dir.mkdir(exist_ok=True)
+
+    if args.video:
+        run_video(model, Path(args.video), out_dir, args.conf, args.show, args.min_hits)
+        return
+
     # 收集圖片
     if args.img:
         images = [Path(args.img)]
@@ -136,11 +199,9 @@ def run(args):
                   if p.suffix.lower() in IMG_EXTS]
 
     if not images:
-        print("[WARN] images/ 資料夾是空的，請先放入圖片！")
+        print("[WARN] images/ 資料夾是空的，請先放入圖片或使用 --video 指定影片！")
         return
 
-    out_dir = Path("output")
-    out_dir.mkdir(exist_ok=True)
     total_time = 0.0
 
     for img_path in sorted(images):
@@ -181,6 +242,10 @@ if __name__ == "__main__":
                         help="信心閾值 (0~1，預設 0.25)")
     parser.add_argument("--img",   default=None,
                         help="只測試單張圖片路徑")
+    parser.add_argument("--video", default=None,
+                        help="測試影片路徑 (.mp4/.avi)，啟用連續幀時序濾波")
+    parser.add_argument("--min-hits", default=2, type=int,
+                        help="影片模式連續確認幀數 (預設 2)")
     parser.add_argument("--show",  action="store_true",
                         help="測試完後彈視窗預覽")
     args = parser.parse_args()

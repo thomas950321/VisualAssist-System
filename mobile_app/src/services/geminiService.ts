@@ -82,7 +82,8 @@ function parseGeminiResponse(rawText: string, fallbackQuestion?: string): Gemini
 export async function askGeminiWithImageAndAudio(
   imageBlob?: Blob | null,
   audioBlob?: Blob | null,
-  textQuestion?: string
+  textQuestion?: string,
+  externalSignal?: AbortSignal
 ): Promise<GeminiQaResult> {
   const apiKey = getGeminiApiKey();
   if (!apiKey || apiKey === 'replace_with_your_key' || apiKey === 'your_gemini_api_key_here') {
@@ -127,13 +128,18 @@ export async function askGeminiWithImageAndAudio(
     });
   }
 
-  const candidateModels = [GEMINI_MODEL, 'gemini-flash-lite-latest', 'gemini-3.8-flash'];
+  const candidateModels = [GEMINI_MODEL, 'gemini-flash-lite-latest', 'gemini-2.0-flash'];
   const uniqueModels = Array.from(new Set(candidateModels));
   let lastError: Error | null = null;
 
   for (const model of uniqueModels) {
+    if (externalSignal?.aborted) {
+      throw new DOMException('已手動取消雲端分析', 'AbortError');
+    }
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
     const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
     const timeoutId = setTimeout(() => controller.abort(), 12000);
 
     try {
@@ -156,6 +162,7 @@ export async function askGeminiWithImageAndAudio(
         }),
       });
       clearTimeout(timeoutId);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
 
       if (!response.ok) {
         const errorText = await response.text();
@@ -173,6 +180,10 @@ export async function askGeminiWithImageAndAudio(
       }
     } catch (err) {
       clearTimeout(timeoutId);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+      if (externalSignal?.aborted) {
+        throw new DOMException('已手動取消雲端分析', 'AbortError');
+      }
       console.warn(`[Gemini] 模型 ${model} 請求失敗:`, err);
       lastError = err instanceof Error ? err : new Error(String(err));
     }

@@ -39,7 +39,13 @@ export default defineConfig({
         // 放寬至 50MB，確保 12.2MB YOLO 模型與 28MB WASM 完整快取
         maximumFileSizeToCacheInBytes: 50 * 1024 * 1024,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,wasm,onnx}'],
+        navigateFallbackDenylist: [/^\/api\//],
         runtimeCaching: [
+          {
+            // TTS 代理等後端 API：不走快取，避免離線回傳 index.html
+            urlPattern: /\/api\/.*/i,
+            handler: 'NetworkOnly',
+          },
           {
             // ESP32 相機串流、拍照與遙測端點：一律走網路直連，絕不快取
             urlPattern: /^(http|https):\/\/.*(:\d+)?\/(status|capture|audio|play|beep).*/i,

@@ -145,14 +145,19 @@ export async function playAudioOnChest(baseUrl: string, audioBlob: Blob): Promis
  * 觸發胸前板內建蜂鳴/提示音 (/beep)
  */
 export async function triggerChestBeep(baseUrl: string): Promise<boolean> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 2500);
   try {
     const url = normalizeBaseUrl(baseUrl);
     const response = await fetch(`${url}/beep`, {
       method: 'GET',
       cache: 'no-store',
+      signal: controller.signal,
     });
+    clearTimeout(timeoutId);
     return response.ok;
   } catch {
+    clearTimeout(timeoutId);
     return false;
   }
 }

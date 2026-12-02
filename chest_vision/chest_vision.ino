@@ -12,6 +12,7 @@
 #include "soc/soc.h"
 #include "soc/rtc_cntl_reg.h"
 #include "driver/i2s.h"
+#include <lwip/sockets.h>
 
 #ifndef WIFI_SSID
 const char* WIFI_SSID = "00000000";
@@ -119,6 +120,8 @@ bool micReady = false;
 bool speakerReady = false;
 volatile bool audioPlaybackBusy = false;
 volatile bool audioPlaybackActive = false;
+SemaphoreHandle_t audioBufferMutex = nullptr;
+SemaphoreHandle_t i2sSpeakerMutex = nullptr;
 uint32_t playbackEndTimeMs = 0;
 const uint32_t PLAYBACK_COOLDOWN_MS = 3000; // Prevent speaker-to-mic feedback loop
 uint32_t buttonPressStartMs = 0;
@@ -160,23 +163,40 @@ static const char* getCameraErrorDetail(esp_err_t err) {
   }
 }
 
+static bool isExactHostPrefix(const char* origin, const char* prefix, size_t prefixLen) {
+  if (strncmp(origin, prefix, prefixLen) != 0) return false;
+  const char next = origin[prefixLen];
+  return (next == '\0' || next == ':');
+}
+
+static bool isRfc1918172Prefix(const char* origin, const char* schemePrefix, size_t schemeLen) {
+  if (strncmp(origin, schemePrefix, schemeLen) != 0) return false;
+  const char* rest = origin + schemeLen;
+  if (strncmp(rest, "172.", 4) != 0) return false;
+  int secondOctet = atoi(rest + 4);
+  if (secondOctet < 16 || secondOctet > 31) return false;
+  const char* afterSecond = rest + 4;
+  while (*afterSecond >= '0' && *afterSecond <= '9') afterSecond++;
+  return (*afterSecond == '.');
+}
+
 // CORS whitelist: localhost, local network (RFC 1918), capacitor://
 static void addCorsHeaders(httpd_req_t* request) {
   char origin[128] = {0};
   bool allowOrigin = false;
 
   if (httpd_req_get_hdr_value_str(request, "Origin", origin, sizeof(origin)) == ESP_OK) {
-    if (strncmp(origin, "http://localhost", 16) == 0 ||
-        strncmp(origin, "https://localhost", 17) == 0 ||
-        strncmp(origin, "http://127.0.0.1", 16) == 0 ||
-        strncmp(origin, "http://visualassist.local", 25) == 0 ||
+    if (isExactHostPrefix(origin, "http://localhost", 16) ||
+        isExactHostPrefix(origin, "https://localhost", 17) ||
+        isExactHostPrefix(origin, "http://127.0.0.1", 16) ||
+        isExactHostPrefix(origin, "http://visualassist.local", 25) ||
         strncmp(origin, "capacitor://", 12) == 0 ||
         strncmp(origin, "http://192.168.", 15) == 0 ||
         strncmp(origin, "https://192.168.", 16) == 0 ||
         strncmp(origin, "http://10.", 10) == 0 ||
         strncmp(origin, "https://10.", 11) == 0 ||
-        strncmp(origin, "http://172.", 11) == 0 ||
-        strncmp(origin, "https://172.", 12) == 0) {
+        isRfc1918172Prefix(origin, "http://", 7) ||
+        isRfc1918172Prefix(origin, "https://", 8)) {
       allowOrigin = true;
     }
   } else {
@@ -253,6 +273,12 @@ static esp_err_t streamHandler(httpd_req_t* request) {
 
   esp_err_t result = httpd_resp_set_type(request, STREAM_CONTENT_TYPE);
   if (result != ESP_OK) return result;
+
+  int sockfd = httpd_req_to_sockfd(request);
+  if (sockfd >= 0) {
+    struct timeval tv = { .tv_sec = 2, .tv_usec = 0 };
+    setsockopt(sockfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+  }
 
   char header[128];
   uint32_t streamFailures = 0;
@@ -331,7 +357,18 @@ static void processAndBoostAudio(uint8_t* buffer, size_t bytes) {
 
 static esp_err_t audioHandler(httpd_req_t* request) {
   addCorsHeaders(request);
+  if (isRecording) {
+    httpd_resp_set_type(request, "application/json; charset=utf-8");
+    httpd_resp_set_status(request, "409 Conflict");
+    return httpd_resp_send(request, "{\"error\":\"RECORDING_IN_PROGRESS\"}", HTTPD_RESP_USE_STRLEN);
+  }
+  if (!audioBufferMutex || xSemaphoreTake(audioBufferMutex, pdMS_TO_TICKS(1000)) != pdTRUE) {
+    httpd_resp_set_type(request, "application/json; charset=utf-8");
+    httpd_resp_set_status(request, "503 Service Unavailable");
+    return httpd_resp_send(request, "{\"error\":\"AUDIO_BUFFER_BUSY\"}", HTTPD_RESP_USE_STRLEN);
+  }
   if (audioRecordedBytes == 0 || audioRecordBuffer == nullptr) {
+    xSemaphoreGive(audioBufferMutex);
     httpd_resp_set_type(request, "application/json; charset=utf-8");
     httpd_resp_set_status(request, "404 Not Found");
     return httpd_resp_send(request, "{\"error\":\"NO_AUDIO_RECORDED\"}", HTTPD_RESP_USE_STRLEN);
@@ -356,12 +393,14 @@ static esp_err_t audioHandler(httpd_req_t* request) {
     }
   }
   if (res == ESP_OK) httpd_resp_send_chunk(request, nullptr, 0);
+  xSemaphoreGive(audioBufferMutex);
   return res;
 }
 
 // Direct sine synth for MAX98357
 static void playTone(uint16_t freq, uint16_t durationMs) {
-  if (!speakerReady || audioPlaybackBusy) return;
+  if (!speakerReady || !i2sSpeakerMutex) return;
+  if (xSemaphoreTake(i2sSpeakerMutex, 0) != pdTRUE) return;
   audioPlaybackBusy = true;
   i2s_zero_dma_buffer(I2S_NUM_1);
 
@@ -386,6 +425,7 @@ static void playTone(uint16_t freq, uint16_t durationMs) {
     samplesRemaining -= chunk;
   }
   audioPlaybackBusy = false;
+  xSemaphoreGive(i2sSpeakerMutex);
 }
 
 static void playStartupChime() {
@@ -421,7 +461,7 @@ static esp_err_t playHandler(httpd_req_t* request) {
     httpd_resp_set_status(request, "400 Bad Request");
     return httpd_resp_send(request, "{\"error\":\"EMPTY_BODY\"}", HTTPD_RESP_USE_STRLEN);
   }
-  if (audioPlaybackBusy) {
+  if (!i2sSpeakerMutex || xSemaphoreTake(i2sSpeakerMutex, 0) != pdTRUE) {
     httpd_resp_set_status(request, "409 Conflict");
     return httpd_resp_send(request, "{\"error\":\"AUDIO_PLAYBACK_BUSY\"}", HTTPD_RESP_USE_STRLEN);
   }
@@ -461,6 +501,7 @@ static esp_err_t playHandler(httpd_req_t* request) {
       if (!validWav) {
         audioPlaybackBusy = false;
         audioPlaybackActive = false;
+        xSemaphoreGive(i2sSpeakerMutex);
         httpd_resp_set_status(request, "415 Unsupported Media Type");
         return httpd_resp_send(request, "{\"error\":\"INVALID_WAV\"}", HTTPD_RESP_USE_STRLEN);
       }
@@ -478,6 +519,7 @@ static esp_err_t playHandler(httpd_req_t* request) {
   audioPlaybackBusy = false;
   audioPlaybackActive = false;
   playbackEndTimeMs = millis();
+  xSemaphoreGive(i2sSpeakerMutex);
 
   httpd_resp_set_type(request, "application/json; charset=utf-8");
   return httpd_resp_send(request, "{\"status\":\"PLAY_COMPLETED\"}", HTTPD_RESP_USE_STRLEN);
@@ -697,6 +739,9 @@ static void connectWiFi() {
 }
 
 static bool initAudio() {
+  if (!audioBufferMutex) audioBufferMutex = xSemaphoreCreateMutex();
+  if (!i2sSpeakerMutex) i2sSpeakerMutex = xSemaphoreCreateMutex();
+
   audioRecordBuffer = (uint8_t*)(psramFound() ? ps_malloc(AUDIO_BUFFER_SIZE) : malloc(AUDIO_BUFFER_SIZE));
   if (!audioRecordBuffer) {
     Serial.println("[AUDIO ERROR] Failed to allocate audio buffer");
@@ -1010,17 +1055,18 @@ void loop() {
         const uint32_t holdTime = now - buttonPressStartMs;
 
         // Long press (> 350ms): push-to-talk recording
-        if (!isRecording && holdTime > 350) {
+        if (!isRecording && holdTime > 350 && audioRecordBuffer != nullptr && micReady) {
           if (!audioPlaybackActive && (playbackEndTimeMs == 0 || millis() - playbackEndTimeMs >= PLAYBACK_COOLDOWN_MS)) {
-            isRecording = true;
-            audioRecordedBytes = 0;
-            if (micReady) {
+            if (!audioBufferMutex || xSemaphoreTake(audioBufferMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+              isRecording = true;
+              audioRecordedBytes = 0;
+              if (audioBufferMutex) xSemaphoreGive(audioBufferMutex);
               i2s_zero_dma_buffer(I2S_NUM_0);
               i2s_start(I2S_NUM_0);
+              digitalWrite(BRAKE_ALARM_PIN, HIGH);
+              playTone(800, 70);
+              Serial.println("[AUDIO] Recording started...");
             }
-            digitalWrite(BRAKE_ALARM_PIN, HIGH);
-            playTone(800, 70);
-            Serial.println("[AUDIO] Recording started...");
           }
         }
 
@@ -1035,14 +1081,20 @@ void loop() {
             size_t bytesToRead = min((size_t)1024, (size_t)(AUDIO_BUFFER_SIZE - audioRecordedBytes));
             esp_err_t r = i2s_read(I2S_NUM_0, audioRecordBuffer + audioRecordedBytes, bytesToRead, &bytesRead, pdMS_TO_TICKS(10));
             if (r == ESP_OK && bytesRead > 0) {
-              audioRecordedBytes += bytesRead;
+              if (!audioBufferMutex || xSemaphoreTake(audioBufferMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+                audioRecordedBytes += bytesRead;
+                if (audioBufferMutex) xSemaphoreGive(audioBufferMutex);
+              }
             }
           } else {
             // Max 6s buffer reached
             isRecording = false;
             digitalWrite(BRAKE_ALARM_PIN, LOW);
             i2s_stop(I2S_NUM_0);
-            processAndBoostAudio(audioRecordBuffer, audioRecordedBytes);
+            if (!audioBufferMutex || xSemaphoreTake(audioBufferMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+              processAndBoostAudio(audioRecordBuffer, audioRecordedBytes);
+              if (audioBufferMutex) xSemaphoreGive(audioBufferMutex);
+            }
             playTone(1500, 80);
             audioCounter++;
             triggerCounter++;
@@ -1057,7 +1109,10 @@ void loop() {
             isRecording = false;
             digitalWrite(BRAKE_ALARM_PIN, LOW);
             if (micReady) i2s_stop(I2S_NUM_0);
-            processAndBoostAudio(audioRecordBuffer, audioRecordedBytes);
+            if (!audioBufferMutex || xSemaphoreTake(audioBufferMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+              processAndBoostAudio(audioRecordBuffer, audioRecordedBytes);
+              if (audioBufferMutex) xSemaphoreGive(audioBufferMutex);
+            }
             playTone(1500, 80);
             audioCounter++;
             triggerCounter++;
@@ -1076,7 +1131,10 @@ void loop() {
         isRecording = false;
         digitalWrite(BRAKE_ALARM_PIN, LOW);
         if (micReady) i2s_stop(I2S_NUM_0);
-        processAndBoostAudio(audioRecordBuffer, audioRecordedBytes);
+        if (!audioBufferMutex || xSemaphoreTake(audioBufferMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+          processAndBoostAudio(audioRecordBuffer, audioRecordedBytes);
+          if (audioBufferMutex) xSemaphoreGive(audioBufferMutex);
+        }
         playTone(1500, 80);
         audioCounter++;
         triggerCounter++;

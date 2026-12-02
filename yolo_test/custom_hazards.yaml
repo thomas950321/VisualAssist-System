@@ -1,0 +1,28 @@
+# VisualAssist System — 視障街景避障微調類別範本 (配合 edgeDetector.ts)
+# 訓練指令範例：
+#   yolo detect train data=custom_hazards.yaml model=yolov8n.pt imgsz=640 epochs=50 weight_decay=0.0005
+
+path: ./dataset
+train: images/train
+val: images/val
+
+names:
+  0: person
+  1: bicycle
+  2: car
+  3: motorcycle
+  4: bus
+  5: truck
+  6: stairs
+  7: pole
+  8: bollard
+  9: pothole
+  10: traffic_cone
+  11: standing_sign
+  12: road_maintenance
+  13: tree_pit
+  14: planter
+  15: streetlight
+  16: trash_can
+  17: crosswalk
+  18: tactile_paving

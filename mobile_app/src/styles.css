@@ -6,8 +6,26 @@
   text-rendering: optimizeLegibility;
 }
 
-* { box-sizing: border-box; }
-body { margin: 0; min-width: 320px; background: radial-gradient(circle at top right, #142b4e 0, #07101f 42%, #050a13 100%); }
+* {
+  box-sizing: border-box;
+  scrollbar-width: none; /* Firefox */
+  -ms-overflow-style: none; /* IE / Edge */
+}
+
+/* 全域隱藏滾動條 (Webkit / Chrome / Safari / Edge / VSCode 預覽)，保留滑動手勢 */
+::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+html, body {
+  margin: 0;
+  min-width: 320px;
+  background: radial-gradient(circle at top right, #142b4e 0, #07101f 42%, #050a13 100%);
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
 button, input { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: not-allowed; opacity: .55; }

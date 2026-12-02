@@ -58,20 +58,56 @@ const LABEL_TRANSLATIONS: Record<string, string> = {
   'stop sign': '停等標誌',
   chair: '椅子／障礙物',
   bench: '長椅',
-  potted_plant: '盆栽障礙',
+  'potted plant': '盆栽障礙',
   'fire hydrant': '消防栓',
   dog: '導盲／寵物犬',
+  // 微調擴充：街道危害與路徑導引類別
   stairs: '階梯',
   pole: '電線桿／柱子',
+  column: '柱子',
+  bollard: '車阻',
+  pothole: '路面坑洞',
+  traffic_cone: '三角錐',
+  standing_sign: '立牌障礙',
+  road_maintenance: '施工區域',
+  tree_pit: '樹穴',
+  planter: '花台',
+  streetlight: '路燈桿',
+  trash_can: '垃圾桶',
+  crosswalk: '斑馬線',
+  tactile_paving: '導盲磚',
   obstacle: '地面障礙物',
 };
 
-// 視障避障關聯重點類別過濾白名單（過濾與街道避障無關的小物件）
+// 視障避障與路徑導引關聯重點類別白名單
 const NAVIGATION_RELEVANT_CLASSES = new Set([
   'person', 'bicycle', 'car', 'motorcycle', 'bus', 'truck',
   'traffic light', 'stop sign', 'fire hydrant', 'bench', 'dog',
-  'chair', 'potted plant'
+  'chair', 'potted plant',
+  'stairs', 'pole', 'column', 'bollard', 'pothole', 'traffic_cone',
+  'standing_sign', 'road_maintenance', 'tree_pit', 'planter',
+  'streetlight', 'trash_can', 'crosswalk', 'tactile_paving', 'obstacle',
 ]);
+
+// 路徑對齊類別（僅用於導引提示，不視為碰撞威脅）
+const PATH_GUIDE_CLASSES = new Set(['tactile_paving', 'crosswalk']);
+
+export type PathAlignmentHint = {
+  hint: 'slight_left' | 'slight_right' | 'aligned';
+  message: string;
+};
+
+/**
+ * 根據導盲磚／斑馬線位置計算水平偏移，提供微調導引
+ */
+export function evaluatePathAlignment(detections: Detection[]): PathAlignmentHint | null {
+  const guide = detections.find((d) => PATH_GUIDE_CLASSES.has(d.label));
+  if (!guide) return null;
+  const cx = guide.bbox[0] + guide.bbox[2] / 2;
+  if (cx < 0.4) return { hint: 'slight_left', message: `${guide.chineseLabel}在左側，請微向左靠` };
+  if (cx > 0.6) return { hint: 'slight_right', message: `${guide.chineseLabel}在右側，請微向右靠` };
+  return { hint: 'aligned', message: '' };
+}
 
 export function translateLabel(label: string): string {
   const lower = label.toLowerCase();
@@ -153,6 +189,9 @@ export class LocalYoloEdgeDetector implements EdgeDetector {
   private readonly INPUT_SIZE = 640;
   private readonly CONFIDENCE_THRESHOLD = 0.45;
   private readonly IOU_THRESHOLD = 0.45;
+  private modelClasses: string[] = COCO_CLASSES;
+  private prevFrameDetections: Detection[] = [];
+  private readonly TEMPORAL_IOU_THRESHOLD = 0.25;
 
   async load(): Promise<void> {
     try {
@@ -172,14 +211,14 @@ export class LocalYoloEdgeDetector implements EdgeDetector {
       this.inputName = this.session.inputNames[0] || 'images';
       this.outputName = this.session.outputNames[0] || 'output0';
 
-      // 嘗試從輸出張量形狀推斷 YOLOv8 輸出佈局
-      // YOLOv8n 輸出通常為 [1, 84, 8400] (classes_first) 或 [1, 8400, 84] (anchors_first)
+      // 嘗試從輸出張量形狀推斷 YOLOv8 輸出佈局與類別數 (支援自訂微調類別數)
       const outputMeta = (this.session as any).outputs?.[0];
       if (outputMeta && outputMeta.dimensions) {
         const dims = outputMeta.dimensions as number[];
-        if (dims.length === 3 && dims[1] === 8400 && dims[2] === 84) {
+        const expectedChannels = this.modelClasses.length + 4;
+        if (dims.length === 3 && (dims[2] === expectedChannels || (dims[1] === 8400 && dims[2] > 4))) {
           this.outputLayout = 'anchors_first';
-        } else if (dims.length === 3 && dims[1] === 84 && dims[2] === 8400) {
+        } else if (dims.length === 3 && (dims[1] === expectedChannels || (dims[2] === 8400 && dims[1] > 4))) {
           this.outputLayout = 'classes_first';
         }
       }
@@ -218,6 +257,12 @@ export class LocalYoloEdgeDetector implements EdgeDetector {
       try {
         return await this.runRealInference(source);
       } catch (e) {
+        if (
+          (e instanceof DOMException && e.name === 'SecurityError') ||
+          /security|tainted|cross-origin|cors/i.test(String(e ?? ''))
+        ) {
+          throw e;
+        }
         console.warn('[YOLO Edge] 真實模型推論暫態異常 (可能是畫面繪製或張量傳輸):', e);
         if (!allowSimulation) return [];
       }
@@ -275,7 +320,8 @@ export class LocalYoloEdgeDetector implements EdgeDetector {
     }
 
     this.lastInferenceMs = performance.now() - inferStart;
-    const detections = this.postProcessYoloV8(outputTensor.data as Float32Array);
+    const rawDetections = this.postProcessYoloV8(outputTensor.data as Float32Array);
+    const detections = this.applyTemporalFilter(rawDetections);
     try {
       (inputTensor as any).dispose?.();
       (outputTensor as any).dispose?.();
@@ -284,14 +330,31 @@ export class LocalYoloEdgeDetector implements EdgeDetector {
   }
 
   /**
+   * 輕量級多幀時序濾波：同一目標需連續 2 幀出現 (同類且 IoU >= 0.25) 才確認輸出，抑制單幀閃爍誤報
+   */
+  private applyTemporalFilter(current: Detection[]): Detection[] {
+    const confirmed = current.filter((curr) =>
+      this.prevFrameDetections.some(
+        (prev) => prev.label === curr.label && calculateIoU(prev.bbox, curr.bbox) >= this.TEMPORAL_IOU_THRESHOLD
+      )
+    );
+    this.prevFrameDetections = current;
+    return confirmed;
+  }
+
+  /**
    * YOLOv8 輸出張量後處理 (解析 Bbox、類別與 NMS)
    * 支援兩種輸出佈局：
-   *   classes_first => [1, 84, 8400]：維度順為 [cx,cy,w,h, class_0...class_79]
-   *   anchors_first => [1, 8400, 84]：每個錨點 84 個數值，[cx,cy,w,h, class_0...class_79]
+   *   classes_first => [1, 4+C, 8400]
+   *   anchors_first => [1, 8400, 4+C]
    */
   private postProcessYoloV8(output: Float32Array): Detection[] {
     const numAnchors = 8400;
-    const numClasses = 80;
+    const numClasses = this.modelClasses.length;
+    if (output.length < (numClasses + 4) * numAnchors) {
+      console.warn(`[YOLO Edge] 輸出張量長度不足: ${output.length}`);
+      return [];
+    }
     const candidates: Array<{
       label: string;
       confidence: number;
@@ -328,7 +391,7 @@ export class LocalYoloEdgeDetector implements EdgeDetector {
       }
 
       if (maxScore >= this.CONFIDENCE_THRESHOLD) {
-        const rawLabel = COCO_CLASSES[maxClassId] || 'obstacle';
+        const rawLabel = this.modelClasses[maxClassId] || 'obstacle';
 
         // 僅保留導航關聯類別
         if (!NAVIGATION_RELEVANT_CLASSES.has(rawLabel)) continue;
@@ -342,8 +405,8 @@ export class LocalYoloEdgeDetector implements EdgeDetector {
         // 轉為正規化 [x, y, w, h] (0.0 ~ 1.0)
         const xNorm = Math.max(0, (cx - w / 2) / this.INPUT_SIZE);
         const yNorm = Math.max(0, (cy - h / 2) / this.INPUT_SIZE);
-        const wNorm = Math.min(1.0, w / this.INPUT_SIZE);
-        const hNorm = Math.min(1.0, h / this.INPUT_SIZE);
+        const wNorm = Math.min(1.0 - xNorm, w / this.INPUT_SIZE);
+        const hNorm = Math.min(1.0 - yNorm, h / this.INPUT_SIZE);
 
         candidates.push({
           label: rawLabel,
@@ -382,7 +445,7 @@ export class LocalYoloEdgeDetector implements EdgeDetector {
         confidence: item.confidence,
         bbox: item.bbox,
         zone,
-        threatLevel: threatEval.threat,
+        threatLevel: PATH_GUIDE_CLASSES.has(item.label) ? 'safe' : threatEval.threat,
         estimatedDistanceM: threatEval.distanceM,
       };
     });

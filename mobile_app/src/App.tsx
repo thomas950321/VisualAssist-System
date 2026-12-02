@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   cameraStreamUrl,
-  captureCameraJpeg,
   captureCurrentStreamFrame,
   fetchChestStatus,
   fetchLatestAudio,
@@ -9,16 +8,15 @@ import {
   type ChestStatus,
 } from './services/cameraService';
 import {
-  describeImageWithGemini,
   askGeminiWithImageAndAudio,
   getGeminiApiKey,
   setGeminiApiKey,
 } from './services/geminiService';
 import { cancelSpeech, playTone, speak, speakResponse } from './services/ttsService';
 import {
+  evaluatePathAlignment,
   LocalYoloEdgeDetector,
   type Detection,
-  type SpatialZone,
   type ThreatLevel,
 } from './services/edgeDetector';
 import {
@@ -79,9 +77,9 @@ function App() {
   
   // Layer 0: Chest Hardware Emergency Brake Telemetry
   const [chestTelemetry, setChestTelemetry] = useState<ChestTelemetry>(DEFAULT_CHEST_TELEMETRY);
+  const chestConnectedRef = useRef<boolean>(false);
   const [apiKeyInput, setApiKeyInput] = useState(() => getGeminiApiKey());
   const [showSettingsModal, setShowSettingsModal] = useState(false);
-  const [chestStatus, setChestStatus] = useState<ChestStatus | null>(null);
 
   // Layer 1: Edge YOLO Detection State (預設暫停，避免自動持續分析)
   const [trackingEnabled, setTrackingEnabled] = useState(false);
@@ -94,12 +92,12 @@ function App() {
     timestamp: 0,
   });
   const clearObstacleCounterRef = useRef<number>(0);
+  const lastPathHintRef = useRef<number>(0);
   const lastSonarHealthyRef = useRef<boolean>(true);
 
   // Layer 2: Cloud Gemini Description & Voice Q&A State
   const [describing, setDescribing] = useState(false);
   const [conversation, setConversation] = useState<ConversationItem[]>([]);
-  const [textQuestion, setTextQuestion] = useState('');
   const [useChestSpeaker, setUseChestSpeaker] = useState(true);
   const [isListening, setIsListening] = useState(false);
   const recognitionRef = useRef<any>(null);
@@ -110,14 +108,13 @@ function App() {
   const isHandlingVoiceRef = useRef<boolean>(false);
   const describingRef = useRef<boolean>(false);
   const analysisGenerationRef = useRef<number>(0);
+  const analysisAbortControllerRef = useRef<AbortController | null>(null);
   const inferenceInFlightRef = useRef<boolean>(false);
   // 語音播放冷卻期：防止喇叭聲音被麥克風收音觸發回饋循環
-  const systemSpeakingRef = useRef<boolean>(false);
   const playbackCooldownUntilRef = useRef<number>(0);
 
   // ESP32 相機串流狀態
   const [streamError, setStreamError] = useState<boolean>(false);
-  const [isReconnecting, setIsReconnecting] = useState<boolean>(false);
 
   // System States
   const [error, setError] = useState('');
@@ -125,8 +122,6 @@ function App() {
   const [lastEvent, setLastEvent] = useState('系統就緒：三層邊緣穿戴式視覺輔助架構已啟動');
   const streamImgRef = useRef<HTMLImageElement | null>(null);
   const lastUrgentBrakeRef = useRef(false);
-  const [isRealModel, setIsRealModel] = useState(false);
-  const [lastInferenceMs, setLastInferenceMs] = useState(0);
 
   // 推論輪詢間隔 (ms)：預設 60ms ≈ 16 FPS，可根據裝置效能調整
   const INFERENCE_INTERVAL_MS = 60;
@@ -140,13 +135,11 @@ function App() {
   };
 
   const reconnectStream = () => {
-    setIsReconnecting(true);
     setStreamError(false);
     if (streamImgRef.current) {
       const base = cameraStreamUrl(cameraUrl);
       streamImgRef.current.src = `${base}${base.includes('?') ? '&' : '?'}t=${Date.now()}`;
     }
-    setTimeout(() => setIsReconnecting(false), 800);
   };
 
   // 初始化第 1 層本地邊緣 YOLO 偵測器
@@ -155,7 +148,6 @@ function App() {
     detector.load().then(() => {
       edgeDetectorRef.current = detector;
       const isReal = detector.isRealModelRunning();
-      setIsRealModel(isReal);
       setLastEvent(isReal ? '第 1 層：ONNX YOLOv8n 硬體加速模型載入就緒' : '第 1 層：手機本地 YOLO 動態感知就緒 (開發模擬模式)');
     });
   }, []);
@@ -182,10 +174,6 @@ function App() {
           const results = await detector.detect(img, demoMode);
           setDetections(results);
           detectionsRef.current = results;
-
-          // 記錄推論耗時，供 UI 顯示效能資訊
-          const inferMs = detector.getLastInferenceMs();
-          if (inferMs > 0) setLastInferenceMs(inferMs);
 
           // 空間安全錐危險過濾 (僅針對中央安全錐之 warning / critical 目標)
           const criticalInCenter = results.find(
@@ -231,6 +219,15 @@ function App() {
                 timestamp: 0,
               };
             }
+
+            // 無碰撞威脅時，才檢查導盲磚／斑馬線水平路徑對齊提示 (8 秒冷卻)
+            const alignment = evaluatePathAlignment(results);
+            const now = Date.now();
+            if (alignment && alignment.hint !== 'aligned' && now - lastPathHintRef.current > 8000) {
+              lastPathHintRef.current = now;
+              speak(alignment.message, 'normal');
+              setLastEvent(`路徑導引：${alignment.message}`);
+            }
           }
         } catch (e) {
           // 推論暫態忽略：若為 CORS 或 canvas 污染錯誤，提醒用戶檢查 ESP32 相機跨域設定
@@ -264,6 +261,9 @@ function App() {
     describingRef.current = true;
     setError('');
     setLastEvent('🎙️ 接收到胸前麥克風提問！正在抓取照片與音訊送往 Gemini…');
+    analysisAbortControllerRef.current?.abort();
+    const controller = new AbortController();
+    analysisAbortControllerRef.current = controller;
 
     try {
       // 1. 優先從目前胸前板畫面瞬間快照 (避免與 ESP32 MJPEG 串流連線搶佔卡死)，並同步抓取錄音檔
@@ -271,7 +271,7 @@ function App() {
       const audio = await fetchLatestAudio(cameraUrl);
 
       // 2. 呼叫 Gemini 多模態問答 (包含語音辨識 STT 轉寫與回答)
-      const qaResult = await askGeminiWithImageAndAudio(image, audio);
+      const qaResult = await askGeminiWithImageAndAudio(image, audio, undefined, controller.signal);
 
       if (generation !== analysisGenerationRef.current) return;
       
@@ -289,11 +289,15 @@ function App() {
       setConversation((prev) => [newEntry, ...prev.slice(0, 10)]);
       setLastEvent(`🎙️ 使用者問：「${qaResult.userQuestion}」 ➔ AI 回答：「${qaResult.answer}」`);
     } catch (err) {
+      if ((err instanceof DOMException && err.name === 'AbortError') || generation !== analysisGenerationRef.current) {
+        return;
+      }
       const errMsg = err instanceof Error ? err.message : '語音問答失敗';
       setError(errMsg);
       setLastEvent(`❌ 語音問答錯誤：${errMsg}`);
     } finally {
       if (generation === analysisGenerationRef.current) {
+        analysisAbortControllerRef.current = null;
         setDescribing(false);
         describingRef.current = false;
         isHandlingVoiceRef.current = false;
@@ -346,7 +350,6 @@ function App() {
           // 辨識到一句話後立即關閉麥克風，絕不自動重複聆聽
           try { recognition.stop(); } catch {}
           setIsListening(false);
-          setTextQuestion(transcript.trim());
           setLastEvent(`🎙️ 聽取到提問：「${transcript.trim()}」，正在分析畫面與回答…`);
           void describeEnvironment(transcript.trim());
         }
@@ -355,6 +358,18 @@ function App() {
       recognition.onerror = (event: any) => {
         setIsListening(false);
         try { recognition.stop(); } catch {}
+        const code = String(event?.error ?? 'unknown');
+        if (code === 'aborted') return;
+        const msg =
+          code === 'not-allowed' || code === 'service-not-allowed'
+            ? '麥克風權限被拒絕，請允許瀏覽器使用麥克風'
+            : code === 'no-speech'
+            ? '未偵測到語音輸入，請再試一次'
+            : code === 'network'
+            ? '語音辨識網路連線異常，請檢查網路'
+            : `語音辨識失敗 (${code})`;
+        setError(msg);
+        announceFeedback(msg, 350, [100]);
       };
 
       recognition.onend = () => {
@@ -373,6 +388,9 @@ function App() {
   async function describeEnvironment(customQuestion?: string) {
     if (describingRef.current || isHandlingVoiceRef.current) return;
     const generation = ++analysisGenerationRef.current;
+    analysisAbortControllerRef.current?.abort();
+    const controller = new AbortController();
+    analysisAbortControllerRef.current = controller;
     setError('');
     setDescribing(true);
     describingRef.current = true;
@@ -382,8 +400,8 @@ function App() {
         throw new Error('胸前 ESP32 相機尚未連線，無法取得畫面；請確認下方相機位址或先使用文字提問。');
       }
       const qaResult = customQuestion
-        ? await askGeminiWithImageAndAudio(image, null, customQuestion)
-        : await askGeminiWithImageAndAudio(image);
+        ? await askGeminiWithImageAndAudio(image, null, customQuestion, controller.signal)
+        : await askGeminiWithImageAndAudio(image, undefined, undefined, controller.signal);
 
       if (generation !== analysisGenerationRef.current) return;
 
@@ -399,13 +417,19 @@ function App() {
       };
       setConversation((prev) => [newEntry, ...prev.slice(0, 10)]);
       setLastEvent(customQuestion ? `🤖 問答完成：${qaResult.answer}` : '第 2 層認知：已完成單張環境深度描述');
-      if (customQuestion) setTextQuestion('');
     } catch (descriptionError) {
+      if (
+        (descriptionError instanceof DOMException && descriptionError.name === 'AbortError') ||
+        generation !== analysisGenerationRef.current
+      ) {
+        return;
+      }
       const msg = descriptionError instanceof Error ? descriptionError.message : '環境描述失敗';
       setError(msg);
       setLastEvent(`❌ 提問失敗：${msg}`);
     } finally {
       if (generation === analysisGenerationRef.current) {
+        analysisAbortControllerRef.current = null;
         setDescribing(false);
         describingRef.current = false;
       }
@@ -427,7 +451,7 @@ function App() {
         if (!isMounted) return;
 
         failCount = 0; // 重設失敗計數
-        setChestStatus(status);
+        chestConnectedRef.current = true;
 
         const ultrasonicCm = status.ultrasonicCm ?? 400;
         const emergencyBrake = Boolean(status.emergencyBrake || ultrasonicCm < 80);
@@ -504,6 +528,7 @@ function App() {
         failCount++;
         // 連續失敗 3 次以上（約 2.5 秒以上完全無連線）才判定為離線，防止 Wi-Fi 抖動誤報
         if (failCount >= 3) {
+          chestConnectedRef.current = false;
           setChestTelemetry((prev) => ({ ...prev, connected: false }));
         }
         // 連續失敗 4 次時，在背景自動觸發一次探測，看相機是否已切換至 mDNS 或熱點
@@ -583,7 +608,7 @@ function App() {
   // 開機 1.5 秒後，若尚未連線成功則自動背景發起一次相機探測
   useEffect(() => {
     const timer = setTimeout(() => {
-      if (!chestTelemetry.connected && !isProbingRef.current) {
+      if (!chestConnectedRef.current && !isProbingRef.current) {
         void autoDiscoverCamera(false);
       }
     }, 1500);
@@ -608,6 +633,8 @@ function App() {
     setTrackingEnabled(false);
     setDescribing(false);
     analysisGenerationRef.current += 1;
+    analysisAbortControllerRef.current?.abort();
+    analysisAbortControllerRef.current = null;
     describingRef.current = false;
     isHandlingVoiceRef.current = false;
     inferenceInFlightRef.current = false;
@@ -620,7 +647,6 @@ function App() {
       }
     }
     setIsListening(false);
-    systemSpeakingRef.current = false;
     playbackCooldownUntilRef.current = 0;
     announceFeedback('已靜音，已停止所有分析與語音', 300, 100);
   };
@@ -633,16 +659,13 @@ function App() {
     announceFeedback(statusMsg, 750, [60, 60]);
   };
 
-  // 統一語音播放包裝：播放時設置系統說話狀態，播放後啟動冷卻期防止回饋循環
+  // 統一語音播放包裝：播放後啟動冷卻期防止回饋循環
   function speakWithCooldown(text: string, useChest: boolean, onStatus?: (msg: string) => void) {
-    systemSpeakingRef.current = true;
     // 估計播放時間：中文每秒約 4-5 字，加上 2 秒緩衝
     const estimatedPlayMs = Math.max(3000, text.length * 250 + 2000);
     playbackCooldownUntilRef.current = Date.now() + estimatedPlayMs;
     void speakResponse(text, cameraUrl, useChest, (msg) => {
       onStatus?.(msg);
-      // 播放結束後稍後清除系統說話狀態
-      setTimeout(() => { systemSpeakingRef.current = false; }, 500);
     });
   }
 
@@ -1001,8 +1024,12 @@ function App() {
           aria-label={describing ? '分析中，點擊強制取消' : '拍照解讀眼前景物'}
           onClick={() => {
             if (describing) {
-              setDescribing(false);
+              analysisGenerationRef.current += 1;
+              analysisAbortControllerRef.current?.abort();
+              analysisAbortControllerRef.current = null;
+              describingRef.current = false;
               isHandlingVoiceRef.current = false;
+              setDescribing(false);
               cancelSpeech();
               announceFeedback('已手動取消雲端分析', 400, [50]);
               return;
@@ -1033,8 +1060,14 @@ function App() {
               toggleListening();
               announceFeedback('已取消語音提問', 400, [40]);
             } else {
-              announceFeedback('正在啟動語音辨識，請直接開口提問…', 650, [40, 40]);
-              toggleListening();
+              cancelSpeech();
+              playTone(650, 60);
+              if (typeof navigator !== 'undefined' && navigator.vibrate) {
+                try { navigator.vibrate([40, 40]); } catch {}
+              }
+              window.setTimeout(() => {
+                toggleListening();
+              }, 80);
             }
           }}
         >
