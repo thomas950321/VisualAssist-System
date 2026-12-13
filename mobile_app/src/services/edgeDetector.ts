@@ -47,6 +47,14 @@ const COCO_CLASSES: string[] = [
   'refrigerator', 'book', 'clock', 'vase', 'scissors', 'teddy bear', 'hair drier', 'toothbrush'
 ];
 
+// 微調 19 類街景危害與路徑導引類別（對應 yolo_test/custom_hazards.yaml）
+const CUSTOM_19_CLASSES: string[] = [
+  'person', 'bicycle', 'car', 'motorcycle', 'bus', 'truck',
+  'stairs', 'pole', 'bollard', 'pothole', 'traffic_cone',
+  'standing_sign', 'road_maintenance', 'tree_pit', 'planter',
+  'streetlight', 'trash_can', 'crosswalk', 'tactile_paving',
+];
+
 const LABEL_TRANSLATIONS: Record<string, string> = {
   person: '行人',
   car: '車輛',
@@ -207,15 +215,22 @@ export class LocalYoloEdgeDetector implements EdgeDetector {
       this.inputName = this.session.inputNames[0] || 'images';
       this.outputName = this.session.outputNames[0] || 'output0';
 
-      // 嘗試從輸出張量形狀推斷 YOLOv8 輸出佈局與類別數 (支援自訂微調類別數)
+      // 嘗試從輸出張量形狀推斷 YOLOv8 輸出佈局與類別數 (自動支援 80 類 COCO 與 19 類微調模型)
       const outputMeta = (this.session as any).outputs?.[0];
       if (outputMeta && outputMeta.dimensions) {
         const dims = outputMeta.dimensions as number[];
-        const expectedChannels = this.modelClasses.length + 4;
-        if (dims.length === 3 && (dims[2] === expectedChannels || (dims[1] === 8400 && dims[2] > 4))) {
-          this.outputLayout = 'anchors_first';
-        } else if (dims.length === 3 && (dims[1] === expectedChannels || (dims[2] === 8400 && dims[1] > 4))) {
-          this.outputLayout = 'classes_first';
+        if (dims.length === 3) {
+          const ch = dims[1] === 8400 ? dims[2] : dims[1];
+          if (ch === CUSTOM_19_CLASSES.length + 4) {
+            this.modelClasses = CUSTOM_19_CLASSES;
+          } else if (ch === COCO_CLASSES.length + 4) {
+            this.modelClasses = COCO_CLASSES;
+          }
+          if (dims[1] === 8400 && dims[2] > 4) {
+            this.outputLayout = 'anchors_first';
+          } else if (dims[2] === 8400 && dims[1] > 4) {
+            this.outputLayout = 'classes_first';
+          }
         }
       }
 
