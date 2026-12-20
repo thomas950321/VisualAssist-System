@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="./docs/images/visual_assist_logo.svg" alt="Visual Assist Logo" width="320" />
+
 # 穿戴式視覺輔助系統 (DEWANS)
 
 **結合胸前反射急煞、手機邊緣動態視覺與雲端多模態認知之三層協同輔助架構**
@@ -97,6 +99,16 @@ VisualAssist_System/
 | 前方急煞測距 | JSN-SR04T 防水超音波模組 (或 HC-SR04) | TRIG: GPIO44 / ECHO: GPIO43 | **Gravity 接口 (TX:44, RX:43)；若為 5V ECHO 請分壓至 3.3V** |
 | 急煞回饋輸出 | 3V 有源蜂鳴器 / 震動馬達 / 板載 LED | GPIO3 (急煞信號) | **嚴禁直接以 GPIO 供電高負載，應透過電晶體隔離驅動** |
 | 供電電源 | 5V 輕量行動電源 | Type-C USB 埠 | 獨立電路供電，避免大電流負載干擾相機運作 |
+
+### 胸前主控板實體尺寸與腳位配置 (DFRobot ESP32-S3 AI Camera / DFR1154)
+
+![DFRobot ESP32-S3 AI Camera 實體尺寸圖](./docs/images/dfr1154_dimensions.png)
+
+![DFRobot ESP32-S3 AI Camera 腳位與元件配置圖](./docs/images/dfr1154_pinout.webp)
+
+### 胸前穿戴模擬產品圖
+
+![穿戴式視覺輔助系統胸前背帶模擬產品圖](./docs/images/wearable_product_mockup.jpg)
 
 ---
 

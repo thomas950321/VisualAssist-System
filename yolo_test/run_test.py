@@ -29,7 +29,10 @@ THREAT_COLORS = {
 # ── 與 edgeDetector.ts 完全一致的類別分級 ───────────────────────────────────
 IMMEDIATE_THREATS = {"person", "car", "truck", "bus", "motorcycle", "bicycle"}
 STATIC_HAZARDS    = {"traffic light", "stop sign", "chair", "bench",
-                     "potted plant", "dog"}
+                     "potted plant", "dog",
+                     "stairs", "pole", "bollard", "pothole", "traffic_cone",
+                     "standing_sign", "road_maintenance", "tree_pit",
+                     "planter", "streetlight", "trash_can"}
 IGNORED_CLASSES   = {"cat", "bird", "bottle", "cup", "fork",
                      "book", "cell phone", "mouse", "keyboard",
                      "scissors", "vase", "clock", "teddy bear"}
