@@ -28,5 +28,6 @@ mobile_app/android/local.properties
 *.wav
 *.mp3
 *.jpg
+!docs/images/*.jpg
 .vscode/
 .DS_Store
